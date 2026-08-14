@@ -24,6 +24,7 @@ Usage:
 import argparse
 import json
 import re
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -73,6 +74,22 @@ def md_escape(text):
     return str(text).replace("|", "\\|").replace("\n", " ").replace("\r", "")
 
 
+def unzip_webviews(version_dir):
+    """Unzip all *.zip in version_dir into same-name folders.
+
+    Idempotent: skips zips whose target folder already has webview.html.
+    Called automatically so that the workflow works directly after
+    GenerateWebview.m (which produces zips only).
+    """
+    for zip_path in sorted(version_dir.glob("*.zip")):
+        target = zip_path.with_suffix("")  # MaskTest.zip -> MaskTest/
+        if (target / "webview.html").is_file():
+            continue  # already extracted
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(target)
+        print("    [unzip] {}".format(zip_path.name))
+
+
 def find_model_dirs(webview_root):
     """Return list of (version_dir, model_dir, model_name)."""
     results = []
@@ -80,6 +97,8 @@ def find_model_dirs(webview_root):
         return results
     for version_dir in sorted((p for p in webview_root.iterdir() if p.is_dir()),
                               key=lambda p: version_sort_key(p.name)):
+        # Auto-unzip before scanning (no-op if already extracted)
+        unzip_webviews(version_dir)
         for model_dir in sorted((p for p in version_dir.iterdir() if p.is_dir()),
                                 key=lambda p: p.name):
             if (model_dir / "webview.html").is_file():
