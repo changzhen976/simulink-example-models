@@ -1,0 +1,19 @@
+# Simulink build cache
+slprj/
+*.slxc
+*_ert_rtw/
+*.mexw*
+
+# Test/simulation data
+*.mat
+
+# Web view export output (large, regenerated on demand)
+WebView/
+
+# MATLAB backups
+*.asv
+~*
+
+# OS
+Thumbs.db
+.DS_Store
