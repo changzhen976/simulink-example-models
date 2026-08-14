@@ -310,7 +310,7 @@ def write_index(out_dir, base_url, entries, gen_time):
 def main():
     parser = argparse.ArgumentParser(
         description="Generate Markdown deep-link catalogs for Simulink Web Views.")
-    parser.add_argument("--base-url", default="http://debian-dev:8000/",
+    parser.add_argument("--base-url", default="http://debian-dev:8000/simulink-wiki/",
                         help="Base URL of the deployed site (no trailing handling needed).")
     parser.add_argument("--webview-root", default=str(DEFAULT_WEBVIEW_ROOT),
                         help="Path to the WebView/ directory.")
