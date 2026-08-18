@@ -10,6 +10,11 @@ Output:
   <out>/<version>.csv     one CSV per version folder under WebView/
   <root>/index.html       navigation page covering ALL local versions
                           (written on every run, regardless of mode)
+  <root>/<version>/<model>_parameters.html
+                          rendered HTML table view of each parameter CSV
+                          (browsers force-download .csv due to server MIME,
+                          so the page links point at these HTML views; the
+                          original CSV stays available for download)
 
 CSV columns:
   Model Path   - the subsystem's fullname (e.g. "model/SubsystemA/SubsystemB")
@@ -309,13 +314,112 @@ def html_escape(text):
             .replace('"', "&quot;"))
 
 
-def write_index_html(webview_root, out_dir):
-    """Write a static navigation page at <webview_root>/index.html.
+_PARAMS_HTML_STYLE = """\
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+                 Helvetica, Arial, sans-serif;
+    background: #f5f5f5;
+    color: #333;
+    padding: 24px;
+  }
+  h1 { font-size: 1.4rem; margin-bottom: 4px; }
+  .subtitle { color: #888; font-size: 0.85rem; margin-bottom: 16px; }
+  .subtitle a { color: #0076df; text-decoration: none; }
+  .subtitle a:hover { text-decoration: underline; }
+  .card {
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.08);
+    overflow-x: auto;
+  }
+  table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+  th, td {
+    text-align: left;
+    padding: 8px 14px;
+    border-bottom: 1px solid #eee;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  th { background: #0076df; color: #fff; }
+  tbody tr:nth-child(even) { background: #fafafa; }
+  td.empty { text-align: center; color: #999; padding: 32px 0; }
+"""
+
+
+def write_params_html(param_csv_path, version, model):
+    """Render a parameter CSV as an HTML table page next to it.
+
+    Returns the written HTML path, or None on failure (caller falls back
+    to linking the raw CSV).
+    """
+    try:
+        with open(param_csv_path, "r", encoding="utf-8-sig",
+                  newline="") as f:
+            rows = [r for r in csv.reader(f)
+                    if any(cell.strip() for cell in r)]
+    except Exception as exc:
+        print("    [warn] cannot read {}: {}".format(param_csv_path.name, exc))
+        return None
+
+    header = rows[0] if rows else []
+    data = rows[1:]
+
+    thead = "".join("<th>{}</th>".format(html_escape(c)) for c in header)
+    if data:
+        trs = []
+        for r in data:
+            tds = "".join("<td>{}</td>".format(html_escape(c)) for c in r)
+            trs.append("<tr>{}</tr>".format(tds))
+        tbody = "\n".join(trs)
+    else:
+        tbody = '<tr><td class="empty" colspan="{}">无参数</td></tr>'.format(
+            max(len(header), 1))
+
+    gen_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    html = ("<!DOCTYPE html>\n"
+            '<html lang="zh-CN">\n'
+            "<head>\n"
+            '<meta charset="UTF-8">\n'
+            '<meta name="viewport" content="width=device-width, '
+            'initial-scale=1.0">\n'
+            "<title>{}</title>\n"
+            "<style>\n{}    </style>\n"
+            "</head>\n"
+            "<body>\n"
+            "<h1>{}</h1>\n"
+            '<p class="subtitle">'
+            '<a href="../index.html">&laquo; 返回导航</a> '
+            "&mdash; {} 行参数 &mdash; 生成于 {}</p>\n"
+            '<div class="card">\n'
+            "<table>\n"
+            "<thead>\n<tr>{}</tr>\n</thead>\n"
+            "<tbody>\n{}\n</tbody>\n"
+            "</table>\n"
+            "</div>\n"
+            "</body>\n"
+            "</html>\n").format(html_escape("{} — 标定量".format(model)),
+                                _PARAMS_HTML_STYLE,
+                                html_escape("{}（{}）".format(model, version)),
+                                len(data), gen_time,
+                                thead, tbody)
+
+    html_path = param_csv_path.with_suffix(".html")
+    html_path.write_text(html, encoding="utf-8")
+    print("    [params] {} row(s) -> {}".format(
+        len(data), html_path.relative_to(param_csv_path.parent.parent)))
+    return html_path
+
+
+def write_nav_pages(webview_root, out_dir):
+    """Write the navigation page at <webview_root>/index.html and render
+    every parameter CSV as an HTML table page.
 
     Scans ALL version folders independently of the current run mode, so
-    the page always reflects the full local WebView/ tree.  Per model:
-    Web View link, parameter CSV link (when present), and the version's
-    path CSV link (when already generated).
+    the pages always reflect the full local WebView/ tree.  Per model:
+    Web View link, parameter HTML view + raw CSV download (when present),
+    and the version's path CSV link (when already generated) in the
+    version header.
     """
     version_dirs = sorted(
         (p for p in webview_root.iterdir()
@@ -344,8 +448,21 @@ def write_index_html(webview_root, out_dir):
                      .format(html_escape(version), html_escape(model))]
             param_csv = version_dir / "{}_parameters.csv".format(model)
             if param_csv.is_file():
-                links.append('<a href="{}/{}_parameters.csv" target="_blank">参数CSV</a>'
-                             .format(html_escape(version), html_escape(model)))
+                html_page = write_params_html(param_csv, version, model)
+                if html_page is not None:
+                    links.append('<a href="{}/{}_parameters.html" '
+                                 'target="_blank">参数表</a>'
+                                 .format(html_escape(version),
+                                         html_escape(model)))
+                    links.append('<a href="{}/{}_parameters.csv" '
+                                 'target="_blank">CSV下载</a>'
+                                 .format(html_escape(version),
+                                         html_escape(model)))
+                else:
+                    links.append('<a href="{}/{}_parameters.csv" '
+                                 'target="_blank">参数CSV</a>'
+                                 .format(html_escape(version),
+                                         html_escape(model)))
             sep = '<span class="model-sep">|</span>'
             items.append("<li><strong>{}</strong> {} {}</li>".format(
                 html_escape(model), sep, (" " + sep + " ").join(links)))
@@ -470,8 +587,8 @@ def main():
             total_csvs += 1
             total_rows += rows
 
-    # --- Refresh the navigation index page (covers ALL local versions) ---
-    write_index_html(webview_root, out_dir)
+    # --- Refresh navigation + parameter pages (covers ALL local versions) ---
+    write_nav_pages(webview_root, out_dir)
 
     print("")
     print("[done] {} CSV file(s), {} row(s) total under {}".format(
