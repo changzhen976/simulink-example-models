@@ -8,20 +8,19 @@ function GenerateWebview(targetRef)
 % containing: variable name, data type, value, and description (comment).
 %
 % Usage:
-%   GenerateWebview               % Export current working tree (HEAD)
-%   GenerateWebview('v1.0')       % Export the tag 'v1.0'
-%   GenerateWebview('feature_x')  % Export the branch 'feature_x'
-%   GenerateWebview('abc1234')    % Export commit abc1234
+%   GenerateWebview               % Export the tag on HEAD (error if none)
+%   GenerateWebview('V0.0.1')     % Export the tag 'V0.0.1'
 %
-% When a target reference is specified, a temporary git worktree is
-% created for that revision, the export is performed from that worktree,
-% and the worktree is automatically cleaned up afterward.  Output always
-% lands in the original repository's WebView/ folder.
+% Only tags are supported.  The export always runs from a temporary git
+% worktree pinned to the tag, so the exported content is an exact snapshot
+% of the tagged revision (uncommitted changes are ignored).
+%
+% After the web view export, gen_model_path_csv.py is invoked (from the
+% ORIGINAL repository, not the worktree) to generate the per-version
+% path/URL CSV automatically.
 %
 % Version folder naming logic:
-%   - Ref has a tag         => use the tag name
-%   - Ref is a named branch => use <branch>_<short-hash>
-%   - Otherwise              => use commit_<short-hash>
+%   Always the tag name (e.g. V0.0.1).
 
 % =========================================================================
 %   Resolve original repository root (where WebView/ output lives)
@@ -33,95 +32,61 @@ end
 origGitRoot = strtrim(origGitRoot);
 
 % =========================================================================
-%   Parse optional targetRef argument
+%   Parse optional targetRef argument (tags only)
 % =========================================================================
 if nargin < 1
-    targetRef = '';
+    % --- No argument: require HEAD to carry a tag ---
+    [~, headTagOut] = system('git tag --points-at HEAD');
+    headTagOut = strtrim(headTagOut);
+    if isempty(headTagOut)
+        error(sprintf(['HEAD has no tag.  Tag the current commit first, e.g.:\n' ...
+            '    git tag -a V0.0.2 -m "release V0.0.2"\n' ...
+            'or pass an existing tag explicitly: GenerateWebview(''V0.0.2'')']));
+    end
+    headTagLines = strsplit(headTagOut, newline);
+    targetRef = strtrim(headTagLines{1});
+    fprintf('No argument given: using tag ''%s'' found on HEAD.\n\n', targetRef);
 end
-useWorktree = ~isempty(targetRef);
+
+% --- Validate the target reference ---
+[vfyStatus, targetHash] = system(['git rev-parse --verify "', targetRef, '"']);
+if vfyStatus ~= 0
+    error('Invalid git reference: ''%s''.  Only tags are supported.', targetRef);
+end
+targetHash = strtrim(targetHash);
+
+% --- The resolved commit must carry a tag (reject branches / bare hashes) ---
+[~, tagOutput] = system(sprintf('git tag --points-at "%s"', targetHash));
+tagOutput = strtrim(tagOutput);
+if isempty(tagOutput)
+    error(['Reference ''%s'' does not point to a tagged commit.  ' ...
+           'Only tags are supported.  Create one with: git tag -a <name>'], ...
+          targetRef);
+end
+tagLines = strsplit(tagOutput, newline);
+folderName = strtrim(tagLines{1});
 
 % =========================================================================
-%   Determine working directory (gitRoot) and clean-up hook
+%   Create temporary worktree for the tag snapshot
 % =========================================================================
-if useWorktree
-    % --- Validate the target reference ---
-    [vfyStatus, targetHash] = system(['git rev-parse --verify "', targetRef, '"']);
-    if vfyStatus ~= 0
-        error('Invalid git reference: ''%s''.  Provide a valid tag, branch, or commit hash.', targetRef);
-    end
-    targetHash = strtrim(targetHash);
-
-    % --- Create a temporary worktree for the target revision ---
-    tempSuffix = [datestr(now, 'yyyymmdd_HHMMSS'), '_', targetHash(1:7)];
-    worktreePath = fullfile(tempdir, ['webview_export_', tempSuffix]);
-    [wtStatus, wtMsg] = system(sprintf('git worktree add --detach "%s" "%s"', ...
-        worktreePath, targetRef));
-    if wtStatus ~= 0
-        error('Failed to create git worktree at ''%s'': %s', worktreePath, strtrim(wtMsg));
-    end
-
-    % --- Register clean-up of the temporary worktree ---
-    cleanupWorktree = onCleanup(@() removeWorktree(worktreePath));
-
-    % The working git root for this export is the temporary worktree
-    gitRoot = worktreePath;
-
-    % --- Determine the version folder name from the target ref ---
-    % 1) Check for tags pointing at this commit
-    [~, tagOutput] = system(sprintf('git tag --points-at "%s"', targetHash));
-    tagOutput = strtrim(tagOutput);
-    if ~isempty(tagOutput)
-        tagLines = strsplit(tagOutput, newline);
-        folderName = strtrim(tagLines{1});
-    else
-        % 2) Check if targetRef is a named branch (not a bare hash or HEAD~...)
-        branchName = resolveBranchName(targetRef);
-        if ~isempty(branchName)
-            folderName = [branchName, '_', targetHash(1:7)];
-        else
-            folderName = ['commit_', targetHash(1:7)];
-        end
-    end
-
-    fprintf('=== Exporting revision: %s ===\n', targetRef);
-    fprintf('  Commit:  %s\n', targetHash);
-    fprintf('  Worktree: %s\n', worktreePath);
-    fprintf('  Output:   %s/%s/\n\n', origGitRoot, folderName);
-else
-    % --- Export from current working tree (original behavior) ---
-    gitRoot = origGitRoot;
-
-    % --- Get current commit hash (graceful fallback when no commits yet) ---
-    [hashStatus, hash] = system('git rev-parse HEAD');
-    hash = strtrim(hash);
-    hasCommits = (hashStatus == 0 && ~isempty(hash));
-
-    % --- Get current branch name (works even without commits) ---
-    [~, branch] = system('git symbolic-ref --short HEAD');
-    branch = strtrim(branch);
-    if isempty(branch)
-        branch = '';
-    end
-
-    % --- Check for tags pointing at HEAD (only when commits exist) ---
-    tagOutput = '';
-    if hasCommits
-        [~, tagOutput] = system('git tag --points-at HEAD');
-        tagOutput = strtrim(tagOutput);
-    end
-
-    % --- Determine the version folder name ---
-    if ~isempty(tagOutput)
-        tagLines = strsplit(tagOutput, newline);
-        folderName = strtrim(tagLines{1});
-    elseif hasCommits && (~strcmpi(branch, 'main') && ~strcmpi(branch, 'master'))
-        shortHash = hash(1:7);
-        folderName = [branch, '_', shortHash];
-    else
-        % No commits yet, or on main/master: use timestamp
-        folderName = [datestr(now, 'yyyy-mm-dd_HH-MM-SS'), '_NewestModelView'];
-    end
+tempSuffix = [datestr(now, 'yyyymmdd_HHMMSS'), '_', targetHash(1:7)];
+worktreePath = fullfile(tempdir, ['webview_export_', tempSuffix]);
+[wtStatus, wtMsg] = system(sprintf('git worktree add --detach "%s" "%s"', ...
+    worktreePath, targetRef));
+if wtStatus ~= 0
+    error('Failed to create git worktree at ''%s'': %s', worktreePath, strtrim(wtMsg));
 end
+
+% --- Register clean-up of the temporary worktree ---
+cleanupWorktree = onCleanup(@() removeWorktree(worktreePath));
+
+% The working git root for this export is the temporary worktree
+gitRoot = worktreePath;
+
+fprintf('=== Exporting tag: %s ===\n', targetRef);
+fprintf('  Commit:  %s\n', targetHash);
+fprintf('  Worktree: %s\n', worktreePath);
+fprintf('  Output:   %s\\%s\\\n\n', origGitRoot, folderName);
 
 % =========================================================================
 %   From here onward, all file operations happen under gitRoot.
@@ -238,6 +203,25 @@ end
 
 fprintf('\nAll models processed. Output folder: %s\n', targetFolder);
 
+% =========================================================================
+%   Generate the path/URL CSV via gen_model_path_csv.py (best-effort)
+%   NOTE: use the copy in the ORIGINAL repository (not the worktree), so
+%   the latest script version runs even when the tag snapshot is older.
+% =========================================================================
+csvScript = fullfile(origGitRoot, 'gen_model_path_csv.py');
+if exist(csvScript, 'file') == 2
+    csvOutDir = fullfile(webviewRoot, 'webview_links');
+    csvCmd = sprintf('python "%s" --tag "%s" --webview-root "%s" --out "%s"', ...
+        csvScript, folderName, webviewRoot, csvOutDir);
+    fprintf('\n=== Generating path/URL CSV ===\n  %s\n\n', csvCmd);
+    [csvStatus, csvMsg] = system(csvCmd);
+    if csvStatus ~= 0
+        warning('CSV generation failed (exit code %d):\n%s', csvStatus, csvMsg);
+    end
+else
+    warning('gen_model_path_csv.py not found at %s; CSV skipped.', csvScript);
+end
+
 end  % <<< main function end
 
 % =========================================================================
@@ -251,44 +235,6 @@ function removeWorktree(wtPath)
     if exist(wtPath, 'dir')
         [~, ~] = rmdir(wtPath, 's');
     end
-end
-
-% =========================================================================
-%   Helper function: resolveBranchName
-%   If targetRef is a named branch (not a bare hash), returns the branch
-%   name; otherwise returns ''.
-% =========================================================================
-function branchName = resolveBranchName(ref)
-    % Check if ref is a local branch
-    [s, ~] = system(sprintf('git show-ref --verify --heads "refs/heads/%s"', ref));
-    if s == 0
-        branchName = strtrim(ref);
-        return;
-    end
-    % Check if ref is a remote branch
-    [s, ~] = system(sprintf('git show-ref --verify --heads "refs/remotes/origin/%s"', ref));
-    if s == 0
-        branchName = strtrim(ref);
-        return;
-    end
-    % Check if targetRef is exactly a branch name using git rev-parse --symbolic-full-name
-    [s, out] = system(sprintf('git rev-parse --symbolic-full-name "%s"', ref));
-    if s == 0
-        out = strtrim(out);
-        if startsWith(out, 'refs/heads/')
-            branchName = extractAfter(out, 'refs/heads/');
-            return;
-        elseif startsWith(out, 'refs/remotes/')
-            branchName = extractAfter(out, strfind(out, '/'));
-            % strip the remote name prefix
-            parts = strsplit(branchName, '/');
-            if length(parts) >= 2
-                branchName = strjoin(parts(2:end), '/');
-            end
-            return;
-        end
-    end
-    branchName = '';
 end
 
 % =========================================================================
