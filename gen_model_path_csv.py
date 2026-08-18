@@ -14,6 +14,8 @@ CSV columns:
   URL          - relative link from the version folder root
                  root node : {model}/webview.html
                  child node: {model}/webview.html#slwebview:{hid}
+  Image URL    - relative link to the subsystem diagram image (SVG
+                 preferred, PNG thumbnail as fallback; empty when absent)
 
 Auto-unzips *.zip produced by GenerateWebview.m (idempotent).
 
@@ -90,7 +92,10 @@ def find_model_dirs(version_dir):
 
 
 def parse_subsystems(model_dir, model_name):
-    """Parse a model's hierarchy. Return (home_hid, list of (hid, fullname))."""
+    """Parse a model's hierarchy.
+
+    Return (home_hid, list of (hid, fullname, img_rel)) or None on failure.
+    """
     sl_json_path = model_dir / "support" / "slwebview.json"
     if not sl_json_path.is_file():
         return None
@@ -118,12 +123,13 @@ def parse_subsystems(model_dir, model_name):
         print("    [warn] {} bad hierarchy: {}".format(model_name, exc))
         return None
 
-    # Collect (hid, fullname), preserving file order; caller sorts as needed.
+    # Collect (hid, fullname, img_rel), preserving file order.
     subsystems = []
     for node in nodes:
         hid = node.get("hid")
         fullname = node.get("fullname") or node.get("name") or str(hid)
-        subsystems.append((hid, fullname))
+        img_rel = node.get("svg") or node.get("thumbnail") or ""
+        subsystems.append((hid, fullname, img_rel))
     return home_hid, subsystems
 
 
@@ -172,7 +178,7 @@ def main():
             print("  [{}] no model web views, skipping".format(version))
             continue
 
-        # Rows for this version: (model_name, hid, fullname)
+        # Rows for this version: (model_name, hid, fullname, img_rel, home_hid)
         rows = []
         for (model_dir, model_name) in model_dirs:
             parsed = parse_subsystems(model_dir, model_name)
@@ -180,8 +186,8 @@ def main():
                 print("  [{}/{}] SKIP (no hierarchy)".format(version, model_name))
                 continue
             home_hid, subsystems = parsed
-            for (hid, fullname) in subsystems:
-                rows.append((model_name, hid, fullname, home_hid))
+            for (hid, fullname, img_rel) in subsystems:
+                rows.append((model_name, hid, fullname, img_rel, home_hid))
 
         if not rows:
             continue
@@ -193,10 +199,12 @@ def main():
         # UTF-8 with BOM so Excel opens Chinese paths correctly.
         with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["Model Path", "URL"])
-            for (model_name, hid, fullname, home_hid) in rows:
+            writer.writerow(["Model Path", "URL", "Image URL"])
+            for (model_name, hid, fullname, img_rel, home_hid) in rows:
                 url_hid = None if hid == home_hid else hid
-                writer.writerow([fullname, build_url(model_name, url_hid)])
+                img_url = "{}/{}".format(model_name, img_rel) if img_rel else ""
+                writer.writerow([fullname, build_url(model_name, url_hid),
+                                 img_url])
 
         print("  [{}] {} rows from {} model(s) -> {}".format(
             version, len(rows), len(model_dirs),
