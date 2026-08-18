@@ -8,6 +8,8 @@ base_url and without the version folder prefix).
 
 Output:
   <out>/<version>.csv     one CSV per version folder under WebView/
+  <root>/index.html       navigation page covering ALL local versions
+                          (written on every run, regardless of mode)
 
 CSV columns:
   Model Path   - the subsystem's fullname (e.g. "model/SubsystemA/SubsystemB")
@@ -44,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -240,6 +243,162 @@ def process_version(version_dir, out_dir, no_unzip):
 
 
 # ---------------------------------------------------------------------------
+# Navigation index page (static HTML, ogc-style)
+# ---------------------------------------------------------------------------
+_INDEX_HTML_STYLE = """\
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+                 Helvetica, Arial, sans-serif;
+    background: #f5f5f5;
+    color: #333;
+    padding: 24px;
+  }
+  h1 { font-size: 1.6rem; margin-bottom: 4px; }
+  .subtitle { color: #888; font-size: 0.85rem; margin-bottom: 24px; }
+  .version-section {
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.08);
+    margin-bottom: 20px;
+    overflow: hidden;
+  }
+  .version-header {
+    background: #0076df;
+    color: #fff;
+    padding: 12px 20px;
+    font-size: 1.1rem;
+    font-weight: 600;
+  }
+  .version-header.official { background: #2e7d32; }
+  .model-list { list-style: none; padding: 12px 20px; }
+  .model-list li {
+    padding: 8px 0;
+    border-bottom: 1px solid #eee;
+  }
+  .model-list li:last-child { border-bottom: none; }
+  .model-list a {
+    color: #0076df;
+    text-decoration: none;
+    font-weight: 500;
+  }
+  .model-list a:hover { text-decoration: underline; }
+  .model-list .model-sep { color: #ccc; margin: 0 6px; }
+  .badge {
+    display: inline-block;
+    background: #e8f0fe;
+    color: #0076df;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 0.75rem;
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .badge-official { background: rgba(255,255,255,.25); color: #fff; }
+  .badge-branch { background: #e0e0e0; color: #555; }
+  .empty { text-align: center; color: #999; padding: 40px 0; }
+"""
+
+
+def html_escape(text):
+    """Escape text for safe inclusion in HTML."""
+    return (str(text)
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
+def write_index_html(webview_root, out_dir):
+    """Write a static navigation page at <webview_root>/index.html.
+
+    Scans ALL version folders independently of the current run mode, so
+    the page always reflects the full local WebView/ tree.  Per model:
+    Web View link, parameter CSV link (when present), and the version's
+    path CSV link (when already generated).
+    """
+    version_dirs = sorted(
+        (p for p in webview_root.iterdir()
+         if p.is_dir() and p.name != "webview_links"),
+        key=lambda p: version_sort_key(p.name))
+
+    total_models = 0
+    sections_html = []
+    for version_dir in version_dirs:
+        version = version_dir.name
+        model_names = sorted(
+            d.name for d in version_dir.iterdir()
+            if d.is_dir() and (d / "webview.html").is_file())
+        if not model_names:
+            continue
+
+        official = bool(re.match(r'^V\d+\.\d+', version))
+        css_class = "version-header official" if official else "version-header"
+        badge = ('<span class="badge badge-official">正式</span>' if official
+                 else '<span class="badge badge-branch">分支</span>')
+        total_models += len(model_names)
+
+        items = []
+        for model in model_names:
+            links = ['<a href="{}/{}/webview.html" target="_blank">Web View</a>'
+                     .format(html_escape(version), html_escape(model))]
+            param_csv = version_dir / "{}_parameters.csv".format(model)
+            if param_csv.is_file():
+                links.append('<a href="{}/{}_parameters.csv" target="_blank">参数CSV</a>'
+                             .format(html_escape(version), html_escape(model)))
+            sep = '<span class="model-sep">|</span>'
+            items.append("<li><strong>{}</strong> {} {}</li>".format(
+                html_escape(model), sep, (" " + sep + " ").join(links)))
+
+        path_csv = out_dir / "{}.csv".format(version)
+        path_csv_link = ""
+        if path_csv.is_file():
+            path_csv_link = (' <a href="webview_links/{}.csv" target="_blank" '
+                             'style="color:#fff;font-weight:400;'
+                             'text-decoration:underline;">路径CSV</a>'
+                             .format(html_escape(version)))
+
+        sections_html.append(
+            '<div class="version-section">\n'
+            '<div class="{}">{} {} <span class="badge">{} model(s)</span>{}'
+            '</div>\n'
+            '<ul class="model-list">\n{}\n</ul>\n</div>'.format(
+                css_class, html_escape(version), badge,
+                len(model_names), path_csv_link, "\n".join(items)))
+
+    if not sections_html:
+        body_sections = '<div class="empty">No model web views found.</div>'
+        subtitle_models = "0 model(s) across 0 version(s)"
+    else:
+        body_sections = "\n".join(sections_html)
+        subtitle_models = "{} model(s) across {} version(s)".format(
+            total_models, len(sections_html))
+
+    gen_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    html = ("<!DOCTYPE html>\n"
+            '<html lang="zh-CN">\n'
+            "<head>\n"
+            '<meta charset="UTF-8">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
+            "<title>Simulink Wiki — Web Views</title>\n"
+            "<style>\n{}    </style>\n"
+            "</head>\n"
+            "<body>\n"
+            "<h1>Simulink Wiki — Web Views</h1>\n"
+            '<p class="subtitle">Generated at: {} &mdash; {}</p>\n'
+            "{}\n"
+            "</body>\n"
+            "</html>\n").format(_INDEX_HTML_STYLE, gen_time,
+                                subtitle_models, body_sections)
+
+    index_path = webview_root / "index.html"
+    index_path.write_text(html, encoding="utf-8")
+    print("  [index] {} -> {}".format(subtitle_models,
+                                      index_path.relative_to(webview_root)))
+    return index_path
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 def main():
@@ -310,6 +469,9 @@ def main():
         else:
             total_csvs += 1
             total_rows += rows
+
+    # --- Refresh the navigation index page (covers ALL local versions) ---
+    write_index_html(webview_root, out_dir)
 
     print("")
     print("[done] {} CSV file(s), {} row(s) total under {}".format(
