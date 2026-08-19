@@ -182,8 +182,13 @@ for i = 1:length(slxLines)
     % Load the model from the worktree / git root using absolute path.
     % lastwarn guard: unresolved library links must abort loudly (they
     % would otherwise silently produce an incomplete export).
+    % cd to the model folder first so relative references (e.g. the
+    % model's data dictionary file name) resolve correctly.
     absSlxPath = fullfile(gitRoot, slxPath);
+    modelDir = fileparts(absSlxPath);
+    prevDir = pwd;
     try
+        cd(modelDir);
         lastwarn('SLWV_LOAD_GUARD', '');
         load_system(absSlxPath);
         [lwMsg, lwId] = lastwarn;
@@ -192,6 +197,7 @@ for i = 1:length(slxLines)
                 warning('Unresolved library link in %s: %s', slxPath, lwMsg);
                 fprintf(2, 'FAILED (unresolved library link; is its /lib/ folder on the path?)\n');
                 close_system(modelName, 0);
+                cd(prevDir);
                 verifyIssues{end+1} = sprintf('%s: unresolved library link (%s)', ...
                     modelName, lwMsg); %#ok<AGROW>
                 continue;
@@ -199,7 +205,9 @@ for i = 1:length(slxLines)
                 fprintf('  (load warning: %s)\n', lwMsg);
             end
         end
+        cd(prevDir);
     catch ME
+        cd(prevDir);
         warning('Failed to load %s: %s', slxPath, ME.message);
         fprintf(2, 'SKIPPED (load error)\n');
         continue;
