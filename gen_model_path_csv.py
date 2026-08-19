@@ -16,13 +16,17 @@ Output:
                           so the page links point at these HTML views; the
                           original CSV stays available for download)
 
-CSV columns:
+CSV columns (mkdocs hook simulink-render.py contract):
   Model Path   - the subsystem's fullname (e.g. "model/SubsystemA/SubsystemB")
-  URL          - relative link from the version folder root
+  URL          - relative path of the subsystem's static diagram image
+                 (SVG preferred, PNG thumbnail as fallback; empty when
+                 absent), e.g. {model}/support/slwebview_files/x_d.svg
+  Webview URL  - relative link to the interactive view:
                  root node : {model}/webview.html
                  child node: {model}/webview.html#slwebview:{hid}
-  Image URL    - relative link to the subsystem diagram image (SVG
-                 preferred, PNG thumbnail as fallback; empty when absent)
+
+A leading '#'-comment line documents the columns (the mkdocs hook and
+this script both skip comment lines).
 
 Tag policy (mirrors GenerateWebview.m):
   - Default (no args) : use the tag on HEAD; exit 1 if HEAD has no tag.
@@ -233,13 +237,17 @@ def process_version(version_dir, out_dir, no_unzip):
     csv_path = out_dir / "{}.csv".format(version)
     # UTF-8 with BOM so Excel opens Chinese paths correctly.
     with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+        # Comment line written RAW (never csv-quoted: it contains commas,
+        # and both this script's consumers match a leading '#').
+        f.write("# Model Path,URL,Webview URL  --  URL 为静态 SVG 图路径;"
+                "Webview URL 为交互视图(点击跳转目标)\r\n")
         writer = csv.writer(f)
-        writer.writerow(["Model Path", "URL", "Image URL"])
+        writer.writerow(["Model Path", "URL", "Webview URL"])
         for (model_name, hid, fullname, img_rel, home_hid) in rows:
             url_hid = None if hid == home_hid else hid
+            webview_url = build_url(model_name, url_hid)
             img_url = "{}/{}".format(model_name, img_rel) if img_rel else ""
-            writer.writerow([fullname, build_url(model_name, url_hid),
-                             img_url])
+            writer.writerow([fullname, img_url, webview_url])
 
     print("  [{}] {} rows from {} model(s) -> {}".format(
         version, len(rows), len(model_dirs),

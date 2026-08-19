@@ -19,6 +19,18 @@ function GenerateWebview(targetRef)
 % ORIGINAL repository, not the worktree) to generate the per-version
 % path/URL CSV automatically.
 %
+% Robustness measures:
+%   - Every /lib/ folder in the worktree is temporarily added to the
+%     MATLAB path, so linked blocks (e.g. DelayOnOff) resolve during
+%     load_system.  Otherwise slwebview silently skips those subtrees.
+%   - load_system is guarded with lastwarn: unresolved library links
+%     abort the export of that model loudly instead of exporting an
+%     incomplete diagram.
+%   - After the CSV is generated, its "Model Path" rows are verified
+%     against the actual subsystem set of each exported model.  Ghost
+%     rows (paths that no longer exist in the model, e.g. exported from
+%     a stale shadowed copy) fail the run.
+%
 % Version folder naming logic:
 %   Always the tag name (e.g. V0.0.1).
 
@@ -122,7 +134,24 @@ slxLines = slxLines(~cellfun(@isempty, slxLines));
 
 % Exclude library models under any /lib/ folder
 isLib = cellfun(@(p) ~isempty(regexp(lower(p), '(^|/)lib/', 'once')), slxLines);
+libLines = slxLines(isLib);
 slxLines = slxLines(~isLib);
+
+% --- Put every /lib/ folder on the MATLAB path (worktree-relative) ---
+% Linked blocks (e.g. DelayOnOff) only resolve when their library is on
+% the path; without this, slwebview silently skips those subtrees.
+libDirs = unique(cellfun(@(p) fullfile(gitRoot, fileparts(p)), libLines, ...
+    'UniformOutput', false));
+if ~isempty(libDirs)
+    addpath(libDirs{:});
+    fprintf('Added %d library folder(s) to MATLAB path for link resolution.\n', ...
+        numel(libDirs));
+end
+cleanupLibPath = onCleanup(@() removeLibPaths(libDirs)); %#ok<NASGU>
+
+% Collected during the export loop, verified after CSV generation
+exportedModels = cell(0, 2);   % {modelName, expectedSystems}
+verifyIssues = {};             % fatal verification problems
 
 if isempty(slxLines)
     error('No .slx files found (neither git-tracked nor untracked-non-ignored).');
@@ -150,10 +179,26 @@ for i = 1:length(slxLines)
         close_system(modelName, 0);
     end
 
-    % Load the model from the worktree / git root using absolute path
+    % Load the model from the worktree / git root using absolute path.
+    % lastwarn guard: unresolved library links must abort loudly (they
+    % would otherwise silently produce an incomplete export).
     absSlxPath = fullfile(gitRoot, slxPath);
     try
+        lastwarn('SLWV_LOAD_GUARD', '');
         load_system(absSlxPath);
+        [lwMsg, lwId] = lastwarn;
+        if ~strcmp(lwMsg, 'SLWV_LOAD_GUARD')
+            if ~isempty(regexpi(strcat(lwMsg, lwId), 'librar', 'once'))
+                warning('Unresolved library link in %s: %s', slxPath, lwMsg);
+                fprintf(2, 'FAILED (unresolved library link; is its /lib/ folder on the path?)\n');
+                close_system(modelName, 0);
+                verifyIssues{end+1} = sprintf('%s: unresolved library link (%s)', ...
+                    modelName, lwMsg); %#ok<AGROW>
+                continue;
+            else
+                fprintf('  (load warning: %s)\n', lwMsg);
+            end
+        end
     catch ME
         warning('Failed to load %s: %s', slxPath, ME.message);
         fprintf(2, 'SKIPPED (load error)\n');
@@ -161,15 +206,53 @@ for i = 1:length(slxLines)
     end
 
     % Export web view (zip only, no unzipped folder)
+    exportOk = false;
     try
         slwebview(modelName, ...
             'PackageFolder', targetFolder, ...
             'ViewFile', 'off', ...
             'PackagingType', 'zipped');
         fprintf('DONE\n');
+        exportOk = true;
     catch ME
         warning('Failed to export web view for %s: %s', modelName, ME.message);
         fprintf(2, 'FAILED\n');
+    end
+
+    % Record the model's actual system set for post-export verification.
+    % Ground truth = canvas subsystems UNION live Stateflow objects:
+    % slwebview walks the model's system records, which include charts
+    % (and even zombie charts whose blocks were deleted from the canvas
+    % but are still attached to the Stateflow machine).
+    if exportOk
+        expectedSystems = [modelName; find_system(modelName, ...
+            'LookUnderMasks', 'all', 'FollowLinks', 'off', ...
+            'BlockType', 'SubSystem')];
+        % Live Stateflow objects (charts + Simulink Function subcharts).
+        % NOTE: '-isa' does not match the abstract Stateflow.ChartObject,
+        % Path wildcards are unsupported, and Simulink Function subcharts
+        % (class Simulink.SubSystem inside a chart) report an incomplete
+        % Path, so build their full path from the parent chart's path.
+        rt = sfroot();
+        prefSlash = [modelName, '/'];
+        charts = rt.find('-isa', 'Stateflow.Chart');
+        charts = charts(arrayfun(@(o) strncmp(o.Path, prefSlash, ...
+            numel(prefSlash)), charts));
+        sfPaths = arrayfun(@(o) o.Path, charts, 'UniformOutput', false);
+        for ci = 1:numel(charts)
+            kids = charts(ci).getChildren();
+            for kj = 1:numel(kids)
+                kid = kids(kj);
+                if isa(kid, 'Simulink.SubSystem') && isprop(kid, 'Name')
+                    sfPaths{end+1} = [charts(ci).Path, '/', kid.Name]; %#ok<AGROW>
+                end
+            end
+        end
+        if ~isempty(sfPaths)
+            expectedSystems = unique([expectedSystems; sfPaths(:)]);
+        end
+        exportedModels(end+1, 1) = {modelName};       %#ok<AGROW>
+        exportedModels(end, 2) = {expectedSystems};   %#ok<AGROW>
     end
 
     % Close the model without saving
@@ -222,6 +305,34 @@ else
     warning('gen_model_path_csv.py not found at %s; CSV skipped.', csvScript);
 end
 
+% =========================================================================
+%   Post-export verification: every CSV row must correspond to a system
+%   that really exists in one of the exported models.  Ghost rows mean
+%   stale content was exported (e.g. a shadowed model copy in the MATLAB
+%   session or a leftover folder from a previous export).
+%   Subsystems missing from the CSV are reported as info only, because
+%   slwebview by design skips linked/masked subsystems.
+% =========================================================================
+if exist(csvScript, 'file') == 2 && ~isempty(exportedModels)
+    csvFile = fullfile(webviewRoot, 'webview_links', [folderName, '.csv']);
+    if exist(csvFile, 'file') == 2
+        verifyIssues = verifyCsvAgainstModels(csvFile, exportedModels, verifyIssues);
+    else
+        verifyIssues{end+1} = 'path/URL CSV was not generated';
+    end
+end
+
+if ~isempty(verifyIssues)
+    fprintf(2, '\n=== VERIFY ISSUES (%d) ===\n', numel(verifyIssues));
+    for k = 1:numel(verifyIssues)
+        fprintf(2, '  [%d] %s\n', k, verifyIssues{k});
+    end
+    error('GenerateWebview:verifyFailed', ...
+        'Export verification failed with %d issue(s); see log above.', ...
+        numel(verifyIssues));
+end
+fprintf('\nExport verification passed.\n');
+
 end  % <<< main function end
 
 % =========================================================================
@@ -235,6 +346,99 @@ function removeWorktree(wtPath)
     if exist(wtPath, 'dir')
         [~, ~] = rmdir(wtPath, 's');
     end
+end
+
+% =========================================================================
+%   Helper function: removeLibPaths
+%   Removes the /lib/ folders that were temporarily added to the path.
+% =========================================================================
+function removeLibPaths(libDirs)
+    p = path;
+    for k = 1:numel(libDirs)
+        % Only remove if still present (the worktree cleanup may have
+        % already dropped it, which would otherwise emit a warning).
+        if contains(p, libDirs{k})
+            try
+                rmpath(libDirs{k});
+            catch
+            end
+        end
+    end
+end
+
+% =========================================================================
+%   Helper function: verifyCsvAgainstModels
+%   Compares the generated path/URL CSV against each model's recorded
+%   subsystem set.  Appends fatal issues for ghost rows (CSV paths that
+%   exist in no exported model); prints info lines for model subsystems
+%   absent from the CSV (slwebview skips linked/masked ones by design).
+%   Only column 1 ("Model Path") is used, so the check is schema-agnostic.
+% =========================================================================
+function issues = verifyCsvAgainstModels(csvFile, exportedModels, issues)
+
+% --- Read CSV lines, drop comments and header ---
+% UTF-8 encoding: strips the BOM written by the generator script.
+fid = fopen(csvFile, 'r', 'n', 'UTF-8');
+if fid == -1
+    issues{end+1} = ['cannot open CSV for verification: ' csvFile];
+    return;
+end
+raw = textscan(fid, '%s', 'Delimiter', '\n');
+fclose(fid);
+lines = raw{1};
+% Strip UTF-8 BOM on the first line (MATLAB fopen does not remove it)
+if ~isempty(lines) && ~isempty(regexp(lines{1}, char(65279), 'once'))
+    lines{1} = strrep(lines{1}, char(65279), '');
+end
+lines = lines(~cellfun(@(l) isempty(strtrim(l)), lines));
+% Drop comment lines ('#' possibly csv-quoted as "\"# ...\"")
+isComment = cellfun(@(l) ~isempty(regexpi(l, '^\s*"?#', 'once')), lines);
+lines = lines(~isComment);
+if isempty(lines)
+    issues{end+1} = ['CSV is empty: ' csvFile];
+    return;
+end
+csvPaths = cellfun(@(l) strtrim(strtok(l, ',')), lines(2:end), ...
+    'UniformOutput', false);
+
+% --- Per-model ghost check ---
+nModels = size(exportedModels, 1);
+matchedByAny = false(size(csvPaths));
+for m = 1:nModels
+    modelName = exportedModels{m, 1};
+    sysSet = exportedModels{m, 2};
+    pref = [modelName, '/'];
+    isMine = cellfun(@(p) strcmp(p, modelName) || strncmp(p, pref, numel(pref)), ...
+        csvPaths);
+    matchedByAny = matchedByAny | isMine;
+    mine = csvPaths(isMine);
+
+    % Ghost rows: in CSV but not in the model (fatal)
+    known = cellfun(@(p) any(strcmp(sysSet, p)), mine);
+    ghosts = mine(~known);
+    for g = ghosts'
+        issues{end+1} = sprintf('ghost path in CSV (not in model): %s', g{1}); %#ok<AGROW>
+    end
+
+    % Missing subsystems: in model but not in CSV (info only)
+    inCsv = cellfun(@(s) any(strcmp(mine, s)), sysSet);
+    missing = sysSet(~inCsv);
+    if ~isempty(missing)
+        fprintf(['  [verify][info] %s: %d subsystem(s) not in CSV ' ...
+            '(skipped by slwebview, e.g. linked/masked):\n'], ...
+            modelName, numel(missing));
+        for s = missing'
+            fprintf('      %s\n', s{1});
+        end
+    end
+end
+
+% --- Rows belonging to no exported model at all (fatal) ---
+orphans = csvPaths(~matchedByAny);
+for o = orphans'
+    issues{end+1} = sprintf('ghost model rows in CSV (model not exported this run): %s', o{1}); %#ok<AGROW>
+end
+
 end
 
 % =========================================================================
