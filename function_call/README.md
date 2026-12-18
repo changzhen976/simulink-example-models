@@ -180,10 +180,18 @@ V0.0.5 修正。
 
 ## 二次开发提示（脚本搭模型，R2021b 实测）
 
+> Stateflow 标签/转移/动作语言类坑的主页在
+> [`../stateflow/README.md`](../stateflow/README.md)，
+> Simscape 物理端口（LConn/RConn）序表在
+> [`../simscape/README.md`](../simscape/README.md)——
+> 本节只保留函数调用与外部 C 专属条目，通用条目已去重指向。
+
 - **Simulink Function 签名**：直接设 TriggerPort 的 `FunctionPrototype`
   参数（如 `'y = scaleadd(u1, u2)'`），函数名/参数端口名会**自动生成**；
-  手工改名 TriggerPort/ArgIn 不会更新签名。模板自带 `u→y` 占位连线，
-  搭自己的实现前先删掉，否则连 ArgOut 会报"端口已占用"。
+  手工改名 TriggerPort/ArgIn 不会更新签名。
+- **库模板自带内容**：Subsystem 库块自带 `In1→Out1` 直通线
+  （held_reset / fc_split 的子系统都是先删掉它再搭内部）；
+  Simulink Function 模板同理自带 `u→y` 占位连线，不删会报"端口已占用"。
 - **Function Caller**：原型参数名必须与定义一致（报
   "must use consistent names"）；非源块 SampleTime 必须 `-1`。
 - **触发端口连线**：函数调用触发口**不能按 `子系统/2` 字符串寻址**
@@ -200,11 +208,13 @@ V0.0.5 修正。
 - **Legacy Code Tool**：spec 字段是 `OutputFcnSpec`（不是老文档的
   `OutputFcnDef`），格式必须带等号 `'double y1 = c_lpf(double u1)'`；
   生成/编译落在当前目录，脚本里先 `cd` 到模型文件夹。
-- **Stateflow 标签多行**：`LabelString` 用 `sprintf('A\nentry: ...;')`
-  生成真换行；单引号字符串里的 `\n` 是字面量，解析必炸。
+- **Stateflow 标签多行**：必须 `sprintf('A\n...')` 真换行（单引号字符串里
+  的 `\n` 是字面量）；标签语法、动作语言等详见
+  [`../stateflow/README.md`](../stateflow/README.md)。
 - **默认转移**：`Transition` 只设 `Destination` 即成默认转移，
   几何用 `DestinationEndPoint`/`MidPoint`/`SourceEndPoint` 定成从状态
-  正上方垂入（`DestinationOClock = 12`）。
+  正上方垂入（`DestinationOClock = 12`）；普通转移的几何注意事项见
+  stateflow README 同名节。
 - **信号日志**：`DataLogging` 设在**端口句柄**上
   （`set_param(get_param(blk,'PortHandles').Outport(1), 'DataLogging','on')`），
   线句柄没有这个参数。

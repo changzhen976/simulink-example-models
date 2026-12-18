@@ -169,6 +169,9 @@ R2021b 实测语义：
 
 - R2021b 的 `bind:` 对象列表**不支持逗号**（`bind: e, d;` 会被当表达式解析、
   无声编译失败），**必须每行一个对象**（新版 Stateflow 才支持逗号）。
+  实战中招案例见 [`../function_call/README.md`](../function_call/README.md)
+  的 held/reset 专节（held_reset_example 曾因逗号写法致第二个事件不触发，
+  V0.0.5 修正）。
 - `bind: 数据;` 会带一条 "action with no side effect" 警告，
   属 R2021b 解析器固有提示，不影响编译与仿真。
 - 并行分解才真正体现 bind 的价值：区域同时激活时，
@@ -213,3 +216,7 @@ R2021b 实测语义：
   文本过长会失败；**删除务必按文本前缀精确匹配**——
   `find_system(mdl,'FindAll','on','Type','annotation')` 匹配的是全模型注释。
 - 探针实验模型记得 `close_system(mdl,0)` 清理，别留在仓库根。
+- 函数调用与外部 C 集成的脚本坑（TriggerPort 句柄连线、库路径换行、
+  Simulink Function 签名、SimUser* 自定义代码参数族、LCT spec 格式、
+  信号日志端口句柄等）主页在
+  [`../function_call/README.md`](../function_call/README.md) 末节。

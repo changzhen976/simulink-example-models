@@ -185,3 +185,7 @@ PS（物理信号）端口同样计入 LConn/RConn。常见块的实测端口序
 
 注意：传感器的 PS 输出占哪个序号因块而异（如电压传感器在 RConn1、
 温度传感器在 RConn2），不确定时先试连，域不匹配会直接报错。
+
+脚本建模通用坑（库路径换行、端口句柄连线、Stateflow 标签换行、
+信号日志等）见 [`../function_call/README.md`](../function_call/README.md)
+与 [`../stateflow/README.md`](../stateflow/README.md) 的二次开发提示节。
